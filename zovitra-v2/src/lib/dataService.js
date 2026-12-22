@@ -1,10 +1,16 @@
 import { supabase, isSupabaseConfigured } from './supabase/client';
-import { SEED_DESTINATIONS, SEED_PARTNER_PHOTOS, DEMO_ACCOUNTS } from './seedData';
+import {
+  SEED_DESTINATIONS,
+  SEED_STAYS,
+  SEED_PARTNER_PHOTOS,
+  DEMO_ACCOUNTS,
+} from './seedData';
 
 const KEYS = {
   SESSION: 'zovitra_v2_session',
   USERS: 'zovitra_v2_users',
   DESTINATIONS: 'zovitra_v2_destinations',
+  STAYS: 'zovitra_v2_stays',
   PHOTOS: 'zovitra_v2_partner_photos',
   BOOKINGS: 'zovitra_v2_bookings',
   WISHLIST: 'zovitra_v2_wishlist',
@@ -33,6 +39,9 @@ function ensureLocalInitialized() {
   if (typeof window === 'undefined') return;
   if (!window.localStorage.getItem(KEYS.DESTINATIONS)) {
     writeLocal(KEYS.DESTINATIONS, SEED_DESTINATIONS);
+  }
+  if (!window.localStorage.getItem(KEYS.STAYS)) {
+    writeLocal(KEYS.STAYS, SEED_STAYS);
   }
   if (!window.localStorage.getItem(KEYS.PHOTOS)) {
     writeLocal(KEYS.PHOTOS, SEED_PARTNER_PHOTOS);
@@ -82,7 +91,7 @@ export async function getCurrentUser() {
 
 export async function loginAccount({ email, password }) {
   if (isSupabaseConfigured) {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw new Error(error.message);
     return await getCurrentUser();
   }
@@ -186,15 +195,17 @@ export async function getDestinations() {
 
 export async function getDestinationById(id) {
   if (isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('destinations')
-      .select('*')
-      .eq('id', Number(id))
-      .single();
-    if (error) {
-      return SEED_DESTINATIONS.find((d) => String(d.id) === String(id)) || null;
+    try {
+      const { data, error } = await supabase
+        .from('destinations')
+        .select('*')
+        .eq('id', Number(id))
+        .single();
+      if (!error && data) return data;
+    } catch {
+      // fallback below
     }
-    return data;
+    return SEED_DESTINATIONS.find((d) => String(d.id) === String(id)) || null;
   }
 
   ensureLocalInitialized();
@@ -251,6 +262,132 @@ export async function deleteDestination(id) {
   writeLocal(
     KEYS.DESTINATIONS,
     list.filter((d) => String(d.id) !== String(id))
+  );
+  return true;
+}
+
+// ============================================================================
+// STAYS / PROPERTIES MARKETPLACE (PUBLIC + PARTNER SELF-SERVICE + ADMIN MODERATION)
+// ============================================================================
+
+export async function getStays({ destinationId = null, partnerId = null, includeAll = false } = {}) {
+  if (isSupabaseConfigured) {
+    try {
+      let query = supabase
+        .from('stays')
+        .select('*, destinations(name, state)')
+        .order('id', { ascending: true });
+      if (destinationId) query = query.eq('destination_id', Number(destinationId));
+      if (partnerId) query = query.eq('partner_id', partnerId);
+      if (!includeAll && !partnerId) query = query.eq('status', 'approved');
+      const { data, error } = await query;
+      if (!error && data) {
+        if (data.length > 0 || partnerId || includeAll) return data;
+      }
+      if (error) console.warn('Supabase stays fallback:', error.message);
+    } catch (err) {
+      console.warn('Supabase stays fallback:', err.message);
+    }
+    let fallback = SEED_STAYS;
+    if (destinationId) fallback = fallback.filter((s) => String(s.destination_id) === String(destinationId));
+    if (partnerId) fallback = fallback.filter((s) => s.partner_id === partnerId);
+    if (!includeAll && !partnerId) fallback = fallback.filter((s) => s.status === 'approved');
+    return fallback;
+  }
+
+  ensureLocalInitialized();
+  const dests = readLocal(KEYS.DESTINATIONS, SEED_DESTINATIONS);
+  let stays = readLocal(KEYS.STAYS, SEED_STAYS);
+  if (destinationId) stays = stays.filter((s) => String(s.destination_id) === String(destinationId));
+  if (partnerId) stays = stays.filter((s) => s.partner_id === partnerId);
+  if (!includeAll && !partnerId) stays = stays.filter((s) => s.status === 'approved');
+  return stays.map((s) => ({
+    ...s,
+    destinations: dests.find((d) => String(d.id) === String(s.destination_id)) || null,
+  }));
+}
+
+export async function uploadSingleStayImage(file, folder = 'stays') {
+  if (isSupabaseConfigured) {
+    const path = `${folder}/${Date.now()}-${file.name.replace(/\s+/g, '_')}`;
+    const { error } = await supabase.storage.from('partner-uploads').upload(path, file);
+    if (error) throw new Error(error.message);
+    const { data: pub } = supabase.storage.from('partner-uploads').getPublicUrl(path);
+    return pub.publicUrl;
+  }
+  return await fileToDataUrl(file);
+}
+
+export async function createStay(payload) {
+  const cleanPayload = {
+    destination_id: Number(payload.destination_id),
+    partner_id: payload.partner_id || null,
+    partner_name: payload.partner_name || 'Local Partner',
+    name: payload.name,
+    property_type: payload.property_type || 'Boutique Resort',
+    address: payload.address || '',
+    description: payload.description || '',
+    price_per_night: Number(payload.price_per_night) || 4999,
+    max_guests: Number(payload.max_guests) || 4,
+    rooms_available: Number(payload.rooms_available) || 5,
+    amenities: Array.isArray(payload.amenities) ? payload.amenities : ['Free WiFi', 'Breakfast'],
+    image_url: payload.image_url,
+    rating: Number(payload.rating) || 4.8,
+    status: payload.status || 'pending',
+  };
+
+  if (isSupabaseConfigured) {
+    const { data, error } = await supabase
+      .from('stays')
+      .insert([cleanPayload])
+      .select('*, destinations(name, state)')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  }
+
+  ensureLocalInitialized();
+  const list = readLocal(KEYS.STAYS, SEED_STAYS);
+  const created = { ...cleanPayload, id: Date.now(), created_at: new Date().toISOString() };
+  writeLocal(KEYS.STAYS, [created, ...list]);
+  return created;
+}
+
+export async function updateStay(id, updates) {
+  if (isSupabaseConfigured) {
+    const { data, error } = await supabase
+      .from('stays')
+      .update(updates)
+      .eq('id', Number(id))
+      .select('*, destinations(name, state)')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  }
+
+  ensureLocalInitialized();
+  const list = readLocal(KEYS.STAYS, SEED_STAYS);
+  const next = list.map((s) => (String(s.id) === String(id) ? { ...s, ...updates } : s));
+  writeLocal(KEYS.STAYS, next);
+  return next.find((s) => String(s.id) === String(id));
+}
+
+export async function moderateStay(id, status) {
+  return updateStay(id, { status });
+}
+
+export async function deleteStay(id) {
+  if (isSupabaseConfigured) {
+    const { error } = await supabase.from('stays').delete().eq('id', Number(id));
+    if (error) throw new Error(error.message);
+    return true;
+  }
+
+  ensureLocalInitialized();
+  const list = readLocal(KEYS.STAYS, SEED_STAYS);
+  writeLocal(
+    KEYS.STAYS,
+    list.filter((s) => String(s.id) !== String(id))
   );
   return true;
 }
@@ -386,7 +523,7 @@ export async function getBookings(userId = null, isAdmin = false) {
     try {
       let query = supabase
         .from('bookings')
-        .select('*, destinations(name, state, image_url)')
+        .select('*, destinations(name, state, image_url), stays(name, property_type, address)')
         .order('created_at', { ascending: false });
       if (userId && !isAdmin) query = query.eq('user_id', userId);
       const { data, error } = await query;
@@ -401,10 +538,43 @@ export async function getBookings(userId = null, isAdmin = false) {
   ensureLocalInitialized();
   const bookings = readLocal(KEYS.BOOKINGS, []);
   const destinations = readLocal(KEYS.DESTINATIONS, SEED_DESTINATIONS);
+  const stays = readLocal(KEYS.STAYS, SEED_STAYS);
   const filtered = userId && !isAdmin ? bookings.filter((b) => b.user_id === userId) : bookings;
   return filtered.map((b) => ({
     ...b,
     destinations: destinations.find((d) => String(d.id) === String(b.destination_id)) || null,
+    stays: stays.find((s) => String(s.id) === String(b.stay_id)) || null,
+  }));
+}
+
+export async function getPartnerBookings(partnerId) {
+  if (!partnerId) return [];
+  if (isSupabaseConfigured) {
+    try {
+      const myStays = await getStays({ partnerId, includeAll: true });
+      const stayIds = myStays.map((s) => Number(s.id));
+      if (!stayIds.length) return [];
+      const { data, error } = await supabase
+        .from('bookings')
+        .select('*, destinations(name, state), stays(name, property_type, address)')
+        .in('stay_id', stayIds)
+        .order('created_at', { ascending: false });
+      if (!error) return data || [];
+    } catch (err) {
+      console.warn('Supabase partner bookings fallback:', err.message);
+    }
+    return [];
+  }
+
+  ensureLocalInitialized();
+  const stays = readLocal(KEYS.STAYS, SEED_STAYS).filter((s) => s.partner_id === partnerId);
+  const stayIds = new Set(stays.map((s) => String(s.id)));
+  const dests = readLocal(KEYS.DESTINATIONS, SEED_DESTINATIONS);
+  const bookings = readLocal(KEYS.BOOKINGS, []).filter((b) => stayIds.has(String(b.stay_id)));
+  return bookings.map((b) => ({
+    ...b,
+    destinations: dests.find((d) => String(d.id) === String(b.destination_id)) || null,
+    stays: stays.find((s) => String(s.id) === String(b.stay_id)) || null,
   }));
 }
 
@@ -472,15 +642,19 @@ export async function toggleWishlistId(destinationId, userId = null) {
 export async function getAdminStats() {
   if (isSupabaseConfigured) {
     try {
-      const [users, destinations, bookings, pendingPhotos] = await Promise.all([
+      const [users, destinations, stays, pendingStays, bookings, pendingPhotos] = await Promise.all([
         supabase.from('profiles').select('id', { count: 'exact', head: true }),
         supabase.from('destinations').select('id', { count: 'exact', head: true }),
+        supabase.from('stays').select('id', { count: 'exact', head: true }),
+        supabase.from('stays').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
         supabase.from('bookings').select('id', { count: 'exact', head: true }),
         supabase.from('partner_photos').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
       ]);
       return {
         totalUsers: users.count || 0,
         totalDestinations: destinations.count || 0,
+        totalStays: stays.count || 0,
+        pendingStays: pendingStays.count || 0,
         totalBookings: bookings.count || 0,
         pendingPhotos: pendingPhotos.count || 0,
       };
@@ -492,11 +666,14 @@ export async function getAdminStats() {
   ensureLocalInitialized();
   const users = readLocal(KEYS.USERS, DEMO_ACCOUNTS);
   const destinations = readLocal(KEYS.DESTINATIONS, SEED_DESTINATIONS);
+  const stays = readLocal(KEYS.STAYS, SEED_STAYS);
   const bookings = readLocal(KEYS.BOOKINGS, []);
   const photos = readLocal(KEYS.PHOTOS, SEED_PARTNER_PHOTOS);
   return {
     totalUsers: users.length,
     totalDestinations: destinations.length,
+    totalStays: stays.length,
+    pendingStays: stays.filter((s) => s.status === 'pending').length,
     totalBookings: bookings.length,
     pendingPhotos: photos.filter((p) => p.status === 'pending').length,
   };

@@ -11,10 +11,11 @@ import {
   CheckCircle2,
   CreditCard,
   ShieldCheck,
+  MapPin,
 } from 'lucide-react';
 import { Button, Card, Input, Select, Badge, useToast } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
-import { getDestinationById, createBooking } from '@/lib/dataService';
+import { getDestinationById, getStays, createBooking } from '@/lib/dataService';
 
 const ROOM_MULTIPLIER = {
   'AC Deluxe': 1,
@@ -30,8 +31,11 @@ function BookingContent() {
   const { toast } = useToast();
 
   const initialNights = Math.max(1, Number(searchParams.get('nights')) || 2);
+  const initialStayParam = searchParams.get('stay');
 
   const [destination, setDestination] = useState(null);
+  const [stays, setStays] = useState([]);
+  const [selectedStayId, setSelectedStayId] = useState(initialStayParam || '');
   const [step, setStep] = useState(1);
   const [submitting, setSubmitting] = useState(false);
 
@@ -48,23 +52,35 @@ function BookingContent() {
 
   useEffect(() => {
     let active = true;
-    getDestinationById(id).then((dest) => {
-      if (!active) return;
-      setDestination(dest);
-      const todayStr = new Date().toISOString().split('T')[0];
-      const outStr = new Date(Date.now() + initialNights * 86400000).toISOString().split('T')[0];
-      setFormData((prev) => ({
-        ...prev,
-        check_in: prev.check_in || todayStr,
-        check_out: prev.check_out || outStr,
-      }));
-    });
+    Promise.all([getDestinationById(id), getStays({ destinationId: id })]).then(
+      ([dest, stayList]) => {
+        if (!active) return;
+        setDestination(dest);
+        const list = stayList || [];
+        setStays(list);
+        if (list.length > 0) {
+          const matched = list.find((s) => String(s.id) === String(initialStayParam));
+          setSelectedStayId(String(matched ? matched.id : list[0].id));
+        }
+        const todayStr = new Date().toISOString().split('T')[0];
+        const outStr = new Date(Date.now() + initialNights * 86400000)
+          .toISOString()
+          .split('T')[0];
+        setFormData((prev) => ({
+          ...prev,
+          check_in: prev.check_in || todayStr,
+          check_out: prev.check_out || outStr,
+        }));
+      }
+    );
     return () => {
       active = false;
     };
-  }, [id, initialNights]);
+  }, [id, initialNights, initialStayParam]);
 
   const effectiveFullName = formData.full_name ?? user?.username ?? '';
+  const selectedStay =
+    stays.find((s) => String(s.id) === String(selectedStayId)) || stays[0] || null;
 
   const nightsCount = Math.max(
     1,
@@ -73,7 +89,7 @@ function BookingContent() {
     ) || initialNights
   );
 
-  const baseRate = Number(destination?.price_per_night || 4999);
+  const baseRate = Number(selectedStay?.price_per_night || destination?.price_per_night || 4999);
   const mealAdd = formData.meal_preference === 'With Food' ? 650 : 0;
   const totalAmount = Math.round(
     (baseRate * (ROOM_MULTIPLIER[formData.room_type] || 1) + mealAdd) * nightsCount
@@ -89,6 +105,8 @@ function BookingContent() {
       await createBooking({
         user_id: user?.id || null,
         destination_id: Number(id),
+        stay_id: selectedStay ? Number(selectedStay.id) : null,
+        stay_name: selectedStay ? selectedStay.name : null,
         full_name: effectiveFullName,
         guests: Number(formData.guests),
         check_in: formData.check_in,
@@ -149,6 +167,22 @@ function BookingContent() {
                 }}
                 className="space-y-4"
               >
+                {stays.length > 0 && (
+                  <Select
+                    label="Selected Hotel / Property"
+                    value={selectedStayId}
+                    onChange={(e) => setSelectedStayId(e.target.value)}
+                    required
+                  >
+                    {stays.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name} ({st.property_type}) — ₹
+                        {Number(st.price_per_night || 0).toLocaleString('en-IN')}/night
+                      </option>
+                    ))}
+                  </Select>
+                )}
+
                 <Input
                   label="Full Name"
                   name="full_name"
@@ -250,6 +284,9 @@ function BookingContent() {
                     Booking Review
                   </p>
                   <p>Guest: <span className="font-bold text-slate-900">{effectiveFullName}</span> ({formData.guests} guests)</p>
+                  {selectedStay && (
+                    <p>Property: <span className="font-bold text-slate-900">{selectedStay.name}</span> ({selectedStay.property_type})</p>
+                  )}
                   <p>Dates: <span className="font-bold text-slate-900">{formData.check_in}</span> to <span className="font-bold text-slate-900">{formData.check_out}</span> ({nightsCount} nights)</p>
                   <p>Room: <span className="font-bold text-slate-900">{formData.room_type}</span> • {formData.meal_preference}</p>
                 </div>
@@ -276,19 +313,36 @@ function BookingContent() {
           {/* Price Breakdown Sidebar */}
           <aside>
             <Card className="p-6 sticky top-24 space-y-4">
-              {destination && (
-                <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
-                  <img
-                    src={destination.image_url}
-                    alt={destination.name}
-                    className="w-16 h-16 rounded-2xl object-cover shrink-0"
-                  />
-                  <div>
-                    <h3 className="text-sm font-extrabold text-slate-900 line-clamp-1">
-                      {destination.name}
-                    </h3>
-                    <p className="text-xs text-slate-500">{destination.state}</p>
+              {(selectedStay || destination) && (
+                <div className="space-y-3 pb-4 border-b border-slate-100">
+                  <div className="flex items-center gap-3">
+                    <img
+                      src={selectedStay?.image_url || destination?.image_url}
+                      alt={selectedStay?.name || destination?.name}
+                      className="w-16 h-16 rounded-2xl object-cover shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-extrabold text-slate-900 line-clamp-1">
+                        {selectedStay?.name || destination?.name}
+                      </h3>
+                      <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                        <MapPin className="w-3 h-3 text-blue-600 shrink-0" />
+                        <span className="truncate">
+                          {destination?.name}, {destination?.state}
+                        </span>
+                      </p>
+                      {selectedStay?.property_type && (
+                        <Badge tone="blue" className="mt-1.5">
+                          {selectedStay.property_type}
+                        </Badge>
+                      )}
+                    </div>
                   </div>
+                  {selectedStay?.address && (
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      {selectedStay.address}
+                    </p>
+                  )}
                 </div>
               )}
 

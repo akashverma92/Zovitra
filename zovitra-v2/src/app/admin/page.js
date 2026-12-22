@@ -15,6 +15,7 @@ import {
   X,
   LogOut,
   ArrowLeft,
+  Hotel,
 } from 'lucide-react';
 import { Button, Badge, Input, Select, Textarea, Modal, useToast } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
@@ -25,6 +26,9 @@ import {
   createDestination,
   updateDestination,
   deleteDestination,
+  getStays,
+  moderateStay,
+  deleteStay,
   getPartnerPhotos,
   moderatePartnerPhoto,
   getBookings,
@@ -49,8 +53,16 @@ export default function AdminDashboardPage() {
   const { toast } = useToast();
 
   const [tab, setTab] = useState('destinations');
-  const [stats, setStats] = useState({ totalUsers: 0, totalDestinations: 0, totalBookings: 0, pendingPhotos: 0 });
+  const [stats, setStats] = useState({
+    totalUsers: 0,
+    totalDestinations: 0,
+    totalStays: 0,
+    pendingStays: 0,
+    totalBookings: 0,
+    pendingPhotos: 0,
+  });
   const [destinations, setDestinations] = useState([]);
+  const [stays, setStays] = useState([]);
   const [photos, setPhotos] = useState([]);
   const [bookings, setBookings] = useState([]);
 
@@ -58,16 +70,19 @@ export default function AdminDashboardPage() {
   const [editingId, setEditingId] = useState(null);
   const [destForm, setDestForm] = useState(EMPTY_DEST);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteStayTarget, setDeleteStayTarget] = useState(null);
 
   const loadAll = useCallback(async () => {
-    const [st, dests, ph, bks] = await Promise.all([
+    const [st, dests, stayList, ph, bks] = await Promise.all([
       getAdminStats(),
       getDestinations(),
+      getStays({ includeAll: true }),
       getPartnerPhotos(null, true),
       getBookings(null, true),
     ]);
     setStats(st);
     setDestinations(dests || []);
+    setStays(stayList || []);
     setPhotos(ph || []);
     setBookings(bks || []);
   }, []);
@@ -78,12 +93,14 @@ export default function AdminDashboardPage() {
     Promise.all([
       getAdminStats(),
       getDestinations(),
+      getStays({ includeAll: true }),
       getPartnerPhotos(null, true),
       getBookings(null, true),
-    ]).then(([st, dests, ph, bks]) => {
+    ]).then(([st, dests, stayList, ph, bks]) => {
       if (!active) return;
       setStats(st);
       setDestinations(dests || []);
+      setStays(stayList || []);
       setPhotos(ph || []);
       setBookings(bks || []);
     });
@@ -196,6 +213,28 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleStayDecision = async (stayId, decision) => {
+    try {
+      await moderateStay(stayId, decision);
+      toast(`Property ${decision}!`, decision === 'approved' ? 'success' : 'info');
+      loadAll();
+    } catch (err) {
+      toast(err.message || 'Failed to update property status', 'error');
+    }
+  };
+
+  const handleDeleteStayConfirm = async () => {
+    if (!deleteStayTarget) return;
+    try {
+      await deleteStay(deleteStayTarget.id);
+      toast('Property removed.', 'info');
+      setDeleteStayTarget(null);
+      loadAll();
+    } catch (err) {
+      toast(err.message || 'Failed to delete property', 'error');
+    }
+  };
+
   const handlePhotoDecision = async (photoId, decision) => {
     try {
       await moderatePartnerPhoto(photoId, decision);
@@ -250,7 +289,7 @@ export default function AdminDashboardPage() {
 
       <main className="max-w-7xl mx-auto px-6 py-10 space-y-8">
         {/* Analytics */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-400 flex items-center justify-center">
               <User className="w-6 h-6" />
@@ -267,6 +306,15 @@ export default function AdminDashboardPage() {
             <div>
               <p className="text-[11px] font-bold uppercase text-slate-400">Destinations</p>
               <p className="text-2xl font-extrabold text-white">{stats.totalDestinations}</p>
+            </div>
+          </div>
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex items-center gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center">
+              <Hotel className="w-6 h-6" />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold uppercase text-slate-400">Stays ({stats.pendingStays || 0} pending)</p>
+              <p className="text-2xl font-extrabold text-white">{stats.totalStays || 0}</p>
             </div>
           </div>
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex items-center gap-4">
@@ -291,9 +339,10 @@ export default function AdminDashboardPage() {
 
         {/* Navigation Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {[
               { id: 'destinations', label: `Destinations (${destinations.length})` },
+              { id: 'stays', label: `Partner Stays (${stays.length})` },
               { id: 'photos', label: `Partner Photos (${photos.length})` },
               { id: 'bookings', label: `Bookings (${bookings.length})` },
             ].map((item) => (
@@ -370,7 +419,90 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* Tab 2: Partner Photo Moderation */}
+        {/* Tab 2: Partner Stays Moderation */}
+        {tab === 'stays' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {stays.map((stay) => {
+              const dest =
+                stay.destinations ||
+                destinations.find((d) => Number(d.id) === Number(stay.destination_id));
+              return (
+                <div
+                  key={stay.id}
+                  className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden flex flex-col"
+                >
+                  <div className="relative h-44">
+                    <img
+                      src={stay.image_url || dest?.image_url}
+                      alt={stay.name}
+                      className="w-full h-full object-cover"
+                    />
+                    <Badge
+                      tone={
+                        stay.status === 'approved'
+                          ? 'emerald'
+                          : stay.status === 'rejected'
+                          ? 'rose'
+                          : 'amber'
+                      }
+                      className="absolute top-3 right-3 uppercase text-[10px]"
+                    >
+                      {stay.status}
+                    </Badge>
+                    <Badge tone="darkGlass" className="absolute top-3 left-3 text-[10px]">
+                      {stay.property_type}
+                    </Badge>
+                  </div>
+                  <div className="p-5 space-y-2 flex-1 flex flex-col">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-extrabold text-white">{stay.name}</h3>
+                      <span className="text-xs font-extrabold text-cyan-400 shrink-0">
+                        ₹{Number(stay.price_per_night || 0).toLocaleString('en-IN')}/night
+                      </span>
+                    </div>
+                    <p className="text-xs text-blue-400 font-semibold">
+                      {dest?.name || `Destination #${stay.destination_id}`} • By {stay.partner_name}
+                    </p>
+                    <p className="text-xs text-slate-400 line-clamp-1">{stay.address}</p>
+                    <p className="text-xs text-slate-400 line-clamp-2 flex-1">
+                      {stay.description}
+                    </p>
+                    <div className="flex gap-2 pt-3 border-t border-slate-800">
+                      <Button
+                        size="sm"
+                        variant="teal"
+                        onClick={() => handleStayDecision(stay.id, 'approved')}
+                        className="flex-1"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Approve
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="dangerSolid"
+                        onClick={() => handleStayDecision(stay.id, 'rejected')}
+                        className="flex-1"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => setDeleteStayTarget(stay)}
+                        className="bg-red-500/10 border-red-500/30 text-red-400 hover:bg-red-500/20"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Tab 3: Partner Photo Moderation */}
         {tab === 'photos' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {photos.map((photo) => {
@@ -461,8 +593,13 @@ export default function AdminDashboardPage() {
                       </Badge>
                     </div>
                     <p className="text-xs text-slate-400">
-                      {bk.destinations?.name || `Destination #${bk.destination_id}`} •{' '}
-                      {bk.check_in} → {bk.check_out} • {bk.guests} guests • {bk.room_type}
+                      {bk.destinations?.name || `Destination #${bk.destination_id}`}
+                      {(bk.stay_name || bk.stays?.name) && (
+                        <>
+                          {' '}• <span className="text-blue-400 font-semibold">{bk.stay_name || bk.stays?.name}</span>
+                        </>
+                      )}{' '}
+                      • {bk.check_in} → {bk.check_out} • {bk.guests} guests • {bk.room_type}
                     </p>
                     <p className="text-xs font-bold text-cyan-400">
                       ₹{Number(bk.total_amount || 0).toLocaleString('en-IN')} ({bk.payment_method})
@@ -613,6 +750,27 @@ export default function AdminDashboardPage() {
           </Button>
           <Button variant="dangerSolid" onClick={handleDeleteConfirm}>
             Delete Destination
+          </Button>
+        </div>
+      </Modal>
+
+      {/* Delete Stay Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteStayTarget)}
+        onClose={() => setDeleteStayTarget(null)}
+        title="Delete Partner Stay?"
+        subtitle={deleteStayTarget?.name}
+      >
+        <p className="text-sm text-slate-600 mb-6">
+          This will permanently remove <span className="font-bold">{deleteStayTarget?.name}</span>{' '}
+          from the marketplace stays catalog.
+        </p>
+        <div className="flex justify-end gap-3">
+          <Button variant="outline" onClick={() => setDeleteStayTarget(null)}>
+            Cancel
+          </Button>
+          <Button variant="dangerSolid" onClick={handleDeleteStayConfirm}>
+            Delete Stay
           </Button>
         </div>
       </Modal>

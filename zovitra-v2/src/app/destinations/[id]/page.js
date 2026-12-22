@@ -15,10 +15,12 @@ import {
   CheckCircle2,
   Share2,
   Heart,
+  Users,
+  BedDouble,
 } from 'lucide-react';
 import { Button, Badge, Card, useToast } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
-import { getDestinationById, getPartnerPhotos } from '@/lib/dataService';
+import { getDestinationById, getPartnerPhotos, getStays } from '@/lib/dataService';
 
 function DestinationDetailContent() {
   const { id } = useParams();
@@ -27,14 +29,24 @@ function DestinationDetailContent() {
   const { wishlistIds, toggleWishlist } = useAuth();
 
   const [destination, setDestination] = useState(null);
+  const [stays, setStays] = useState([]);
+  const [selectedStayId, setSelectedStayId] = useState(null);
+  const [stayTypeFilter, setStayTypeFilter] = useState('All');
   const [partnerPhotos, setPartnerPhotos] = useState([]);
   const [nights, setNights] = useState(2);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    Promise.all([getDestinationById(id), getPartnerPhotos(id, false)])
-      .then(([dest, photos]) => {
+    Promise.all([
+      getDestinationById(id),
+      getStays({ destinationId: id }),
+      getPartnerPhotos(id, false),
+    ])
+      .then(([dest, stayList, photos]) => {
         setDestination(dest);
+        const list = stayList || [];
+        setStays(list);
+        setSelectedStayId(list[0]?.id ?? null);
         setPartnerPhotos(photos || []);
       })
       .finally(() => setLoading(false));
@@ -64,8 +76,15 @@ function DestinationDetailContent() {
   }
 
   const isSaved = wishlistIds.includes(Number(destination.id));
-  const nightly = Number(destination.price_per_night || 4999);
+  const selectedStay = stays.find((s) => Number(s.id) === Number(selectedStayId)) || stays[0] || null;
+  const nightly = Number(selectedStay?.price_per_night || destination.price_per_night || 4999);
   const estimatedTotal = nightly * nights;
+
+  const stayTypes = ['All', ...new Set(stays.map((s) => s.property_type).filter(Boolean))];
+  const filteredStays =
+    stayTypeFilter === 'All'
+      ? stays
+      : stays.filter((s) => s.property_type === stayTypeFilter);
 
   const handleShare = () => {
     if (typeof window !== 'undefined' && navigator.clipboard) {
@@ -174,6 +193,157 @@ function DestinationDetailContent() {
               </Card>
             </div>
 
+            {/* Available Stays & Hotels */}
+            <Card className="p-7">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <Hotel className="w-5 h-5 text-blue-600" />
+                    <h2 className="text-xl font-extrabold text-slate-900">
+                      Available Stays &amp; Hotels
+                    </h2>
+                    <Badge tone="blue">{stays.length} Stays</Badge>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Select any verified partner property to update your live price estimate or book directly.
+                  </p>
+                </div>
+                <Link
+                  href="/partner-upload"
+                  className="text-xs font-bold text-teal-600 hover:underline shrink-0"
+                >
+                  + List Your Property
+                </Link>
+              </div>
+
+              {stayTypes.length > 2 && (
+                <div className="flex flex-wrap gap-2 mb-5">
+                  {stayTypes.map((type) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => setStayTypeFilter(type)}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                        stayTypeFilter === type
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {type}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {filteredStays.length > 0 ? (
+                <div className="space-y-4">
+                  {filteredStays.map((stay) => {
+                    const isSelected = selectedStay && Number(selectedStay.id) === Number(stay.id);
+                    const amenityList = Array.isArray(stay.amenities)
+                      ? stay.amenities
+                      : String(stay.amenities || '')
+                          .split(',')
+                          .map((a) => a.trim())
+                          .filter(Boolean);
+
+                    return (
+                      <div
+                        key={stay.id}
+                        onClick={() => setSelectedStayId(stay.id)}
+                        className={`rounded-2xl border p-4 transition-all cursor-pointer flex flex-col sm:flex-row gap-4 ${
+                          isSelected
+                            ? 'border-blue-600 bg-blue-50/40 ring-2 ring-blue-600/15'
+                            : 'border-slate-200 bg-white hover:border-slate-300'
+                        }`}
+                      >
+                        <img
+                          src={stay.image_url || destination.image_url}
+                          alt={stay.name}
+                          className="w-full sm:w-44 h-40 sm:h-36 object-cover rounded-xl shrink-0"
+                        />
+                        <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Badge tone="slate">{stay.property_type || 'Hotel'}</Badge>
+                                <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-600">
+                                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                                  {stay.rating || '4.8'}
+                                </span>
+                                {isSelected && <Badge tone="blue">Selected</Badge>}
+                              </div>
+                              <div className="text-right">
+                                <span className="text-lg font-extrabold text-slate-900">
+                                  ₹{Number(stay.price_per_night || 0).toLocaleString('en-IN')}
+                                </span>
+                                <span className="text-xs text-slate-500 font-medium"> / night</span>
+                              </div>
+                            </div>
+
+                            <h3 className="text-base font-extrabold text-slate-900 mt-1.5">
+                              {stay.name}
+                            </h3>
+                            <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                              <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span className="truncate">{stay.address || `${destination.name}, ${destination.state}`}</span>
+                            </p>
+                            {stay.description && (
+                              <p className="text-xs text-slate-600 mt-2 line-clamp-2">
+                                {stay.description}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
+                                <Users className="w-3 h-3" /> Up to {stay.max_guests || 2} guests
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
+                                <BedDouble className="w-3 h-3" /> {stay.rooms_available || 5} rooms left
+                              </span>
+                              {amenityList.slice(0, 3).map((item) => (
+                                <span
+                                  key={item}
+                                  className="text-[11px] font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-md"
+                                >
+                                  {item}
+                                </span>
+                              ))}
+                            </div>
+
+                            <Link
+                              href={`/book/${destination.id}?stay=${stay.id}&nights=${nights}`}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <Button size="sm" variant={isSelected ? 'primary' : 'outline'}>
+                                Select &amp; Book
+                              </Button>
+                            </Link>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-10 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                  <p className="text-sm text-slate-500 mb-3">
+                    No approved partner stays match this filter in {destination.name}.
+                  </p>
+                  {stayTypeFilter !== 'All' ? (
+                    <Button variant="outline" size="sm" onClick={() => setStayTypeFilter('All')}>
+                      Show All Stays
+                    </Button>
+                  ) : (
+                    <Link href="/partner-upload">
+                      <Button variant="teal" size="sm">List Your Stay Here</Button>
+                    </Link>
+                  )}
+                </div>
+              )}
+            </Card>
+
             {/* Approved Live Partner Photos */}
             <Card className="p-7">
               <div className="flex items-center justify-between mb-4">
@@ -226,12 +396,17 @@ function DestinationDetailContent() {
               <div className="flex items-start justify-between pb-4 mb-5 border-b border-slate-100">
                 <div>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Starting Price
+                    {selectedStay ? 'Selected Stay Rate' : 'Starting Price'}
                   </span>
                   <div className="text-2xl font-extrabold text-slate-900">
                     ₹{nightly.toLocaleString('en-IN')}
                     <small className="text-xs font-medium text-slate-500"> / night</small>
                   </div>
+                  {selectedStay && (
+                    <p className="text-xs font-bold text-blue-700 mt-1 line-clamp-1">
+                      {selectedStay.name}
+                    </p>
+                  )}
                 </div>
                 <Badge tone="emerald">
                   <CheckCircle2 className="w-3.5 h-3.5" />
@@ -285,10 +460,16 @@ function DestinationDetailContent() {
               <Button
                 size="lg"
                 className="w-full"
-                onClick={() => router.push(`/book/${destination.id}?nights=${nights}`)}
+                onClick={() =>
+                  router.push(
+                    selectedStay
+                      ? `/book/${destination.id}?stay=${selectedStay.id}&nights=${nights}`
+                      : `/book/${destination.id}?nights=${nights}`
+                  )
+                }
               >
                 <Hotel className="w-4 h-4" />
-                Reserve Hotel Stay
+                {selectedStay ? `Book ${selectedStay.name}` : 'Reserve Hotel Stay'}
               </Button>
             </Card>
           </aside>

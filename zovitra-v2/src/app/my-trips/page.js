@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
-import { Calendar, MapPin, Briefcase, Heart, XCircle, Compass } from 'lucide-react';
+import { Calendar, MapPin, Briefcase, Heart, XCircle, Compass, Hotel, Ticket, Printer } from 'lucide-react';
 import { Button, Card, Badge, Modal, useToast } from '@/components/ui';
 import { DestinationCard } from '@/components/destinations/DestinationCard';
 import { useAuth } from '@/context/AuthContext';
@@ -15,6 +15,7 @@ export default function MyTripsPage() {
   const [bookings, setBookings] = useState([]);
   const [destinations, setDestinations] = useState([]);
   const [cancelTarget, setCancelTarget] = useState(null);
+  const [ticketTarget, setTicketTarget] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const loadData = useCallback(async () => {
@@ -122,9 +123,15 @@ export default function MyTripsPage() {
                       <h3 className="text-base font-extrabold text-slate-900">
                         {bk.destinations?.name || `Destination #${bk.destination_id}`}
                       </h3>
+                      {(bk.stay_name || bk.stays?.name) && (
+                        <p className="text-xs font-bold text-blue-700 flex items-center gap-1 mt-0.5">
+                          <Hotel className="w-3.5 h-3.5 shrink-0" />
+                          <span>{bk.stay_name || bk.stays?.name}</span>
+                        </p>
+                      )}
                       <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
                         <MapPin className="w-3.5 h-3.5 text-blue-600" />
-                        {bk.destinations?.state || 'India'}
+                        {bk.stays?.address || bk.destinations?.state || 'India'}
                       </p>
                     </div>
                   </div>
@@ -169,11 +176,19 @@ export default function MyTripsPage() {
                   </div>
                 </div>
 
-                {bk.status !== 'Cancelled' && (
-                  <div className="flex justify-end gap-2">
-                    <Link href={`/destinations/${bk.destination_id}`}>
-                      <Button variant="outline" size="sm">View Place</Button>
-                    </Link>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button
+                    variant="teal"
+                    size="sm"
+                    onClick={() => setTicketTarget(bk)}
+                  >
+                    <Ticket className="w-3.5 h-3.5" />
+                    E-Ticket
+                  </Button>
+                  <Link href={`/destinations/${bk.destination_id}`}>
+                    <Button variant="outline" size="sm">View Place</Button>
+                  </Link>
+                  {bk.status !== 'Cancelled' && (
                     <Button
                       variant="danger"
                       size="sm"
@@ -182,8 +197,8 @@ export default function MyTripsPage() {
                       <XCircle className="w-3.5 h-3.5" />
                       Cancel Trip
                     </Button>
-                  </div>
-                )}
+                  )}
+                </div>
               </Card>
             ))}
           </div>
@@ -237,6 +252,99 @@ export default function MyTripsPage() {
             Confirm Cancellation
           </Button>
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(ticketTarget)}
+        onClose={() => setTicketTarget(null)}
+        title="Zovitra Verified E-Ticket"
+        subtitle={
+          ticketTarget
+            ? `Ref #ZOV-${String(ticketTarget.id).slice(-6).toUpperCase()}`
+            : ''
+        }
+      >
+        {ticketTarget && (
+          <div className="space-y-4">
+            <div className="flex items-start justify-between gap-3 bg-slate-50 border border-slate-200 rounded-2xl p-4">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Property / Stay
+                </p>
+                <h4 className="text-base font-extrabold text-slate-900 mt-0.5">
+                  {ticketTarget.stay_name ||
+                    ticketTarget.stays?.name ||
+                    ticketTarget.destinations?.name ||
+                    'Verified Partner Stay'}
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {ticketTarget.stays?.address ||
+                    `${ticketTarget.destinations?.name || ''}, ${ticketTarget.destinations?.state || 'India'}`}
+                </p>
+              </div>
+              <Badge
+                tone={
+                  ticketTarget.status === 'Confirmed'
+                    ? 'emerald'
+                    : ticketTarget.status === 'Cancelled'
+                    ? 'rose'
+                    : 'amber'
+                }
+              >
+                {ticketTarget.status}
+              </Badge>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 text-xs bg-white border border-slate-200 rounded-2xl p-4">
+              <div>
+                <span className="text-slate-400 font-semibold block">Primary Guest</span>
+                <span className="font-bold text-slate-900">
+                  {ticketTarget.full_name} ({ticketTarget.guests} guests)
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 font-semibold block">Contact</span>
+                <span className="font-bold text-slate-900">{ticketTarget.contact || '—'}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 font-semibold block">Check-in</span>
+                <span className="font-bold text-slate-900">{ticketTarget.check_in}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 font-semibold block">Check-out</span>
+                <span className="font-bold text-slate-900">{ticketTarget.check_out}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 font-semibold block">Room &amp; Meal</span>
+                <span className="font-bold text-slate-900">
+                  {ticketTarget.room_type} • {ticketTarget.meal_preference}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 font-semibold block">Payment</span>
+                <span className="font-bold text-slate-900">
+                  {ticketTarget.payment_method} — ₹
+                  {Number(ticketTarget.total_amount || 0).toLocaleString('en-IN')}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="outline" onClick={() => setTicketTarget(null)}>
+                Close
+              </Button>
+              <Button
+                variant="teal"
+                onClick={() => {
+                  if (typeof window !== 'undefined') window.print();
+                }}
+              >
+                <Printer className="w-4 h-4" />
+                Print / Save PDF
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
